@@ -8,14 +8,14 @@
 // =====================================================================
 
 window.SITE_CONFIG = {
-  siteTitle: "Chess Tournaments",
+  siteTitle: "Merry Checkmate!",
 
   firebase: {
-    apiKey: "PASTE_YOUR_API_KEY_HERE",
-    authDomain: "your-project.firebaseapp.com",
-    projectId: "your-project",
-    storageBucket: "your-project.appspot.com",
-    messagingSenderId: "000000000000",
-    appId: "1:000000000000:web:0000000000000000"
+    apiKey: "AIzaSyDpMkeNFzJr-ugs8dwUBZpOFQtPZ4a9re8",
+    authDomain: "tournament-simulator-8064c.firebaseapp.com",
+    projectId: "tournament-simulator-8064c",
+    storageBucket: "tournament-simulator-8064c.firebasestorage.app",
+    messagingSenderId: "880347091563",
+    appId: "1:880347091563:web:f4b577e55a08bac70c972e"
   }
 };
