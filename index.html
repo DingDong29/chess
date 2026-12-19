@@ -111,11 +111,13 @@ const TBS={de:{name:'Direct Encounter, Buchholz, Wins, Blacks, Wins with Black',
 // Last resort: drawing of lots (C.07 4.2), done by the computer: a fixed pseudo-random number per player and tournament.
 const lot=(S,id)=>{let h=2166136261;for(const c of String(S.tid||S.name||'')+'#'+id){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return h>>>0};
 function rank(S){const L=Object.values(stats(S)),keys=['pts',...(TBS[S.tb]||TBS.de).keys];
- L.forEach(p=>{const g=L.filter(q=>q.pts==p.pts),ids=new Set(g.map(q=>q.id));p.de=p.games.filter(x=>x.o!=null&&!x.ff&&ids.has(x.o)).reduce((a,x)=>a+x.s,0);p.lot=lot(S,p.id)});
+ L.forEach(p=>{p.de=0;p.lot=lot(S,p.id)});
  const out=[];
  const rec=(g,k)=>{if(g.length<2||k>=keys.length){out.push(...[...g].sort((a,b)=>a.lot-b.lot||a.seed-b.seed));return}
   const key=keys[k];let v;
-  if(key=='de'){const o=deOrder(g);v=p=>-o.get(p.id)}else v=p=>p[key];
+  if(key=='de'){const o=deOrder(g),ids=new Set(g.map(p=>p.id)),pv=p=>p.games.filter(x=>x.o!=null&&!x.ff&&ids.has(x.o));
+   // shown value, as in Swiss-Manager: points among the tied players when all of them have met, otherwise 0
+   const full=g.every(p=>new Set(pv(p).map(x=>x.o)).size==g.length-1);g.forEach(p=>p.de=full?pv(p).reduce((a,x)=>a+x.s,0):0);v=p=>-o.get(p.id)}else v=p=>p[key];
   const srt=[...g].sort((a,b)=>v(b)-v(a)),subs=[];
   srt.forEach(p=>{const s=subs.at(-1);if(s&&v(s[0])==v(p))s.push(p);else subs.push([p])});
   subs.forEach(s=>rec(s,k+1))};
@@ -393,7 +395,7 @@ const TBL={de:['DE','Direct Encounter – points scored in over-the-board games 
 function vStand(){const L=rank(S),rk={};L.forEach(p=>rk[p.id]=p.rk);const N=S.rounds.length,K=(TBS[S.tb]||TBS.de).keys;
  let h=`<div class="w"><table><tr><th>Rk</th><th>Name</th><th>Rtg</th><th class="n">Pts</th>${K.map(k=>`<th class="n">${TBL[k][0]}</th>`).join('')}</tr>`;
  L.forEach(p=>{const q=S.players.find(x=>x.id==p.id);h+=`<tr><td class="n">${p.rk}</td><td>${esc(q.title)} ${esc(q.name)}${q.out?' (w/d)':''}</td><td>${esc(q.rating)}</td><td class="n"><b>${p.pts}</b></td>${K.map(k=>`<td class="n">${p[k]}</td>`).join('')}</tr>`});
- h+=`</table></div><p class="mut"><b>Tie-breaks, in order:</b> ${K.map((k,i)=>(i+1)+') '+TBL[k][1]).join('; ')}. Remaining ties: drawing of lots, done by the computer (C.07 4.2). The DE column shows points among all players on the same score.</p>
+ h+=`</table></div><p class="mut"><b>Tie-breaks, in order:</b> ${K.map((k,i)=>(i+1)+') '+TBL[k][1]).join('; ')}. Remaining ties: drawing of lots, done by the computer (C.07 4.2). The DE column shows points scored against the other tied players when they have all played each other, otherwise 0.</p>
 <h3>Crosstable</h3><div class="w"><table><tr><th>Rk</th><th>Name</th>${Array.from({length:N},(_,i)=>`<th class="n">R${i+1}</th>`).join('')}<th class="n">Pts</th></tr>`;
  L.forEach(p=>{h+=`<tr><td class="n">${p.rk}</td><td>${esc(nm(p.id))}</td>`;
   for(let i=0;i<N;i++){const g=p.games.find(x=>x.r==i);h+=`<td class="n">${!g?'':g.bye?(g.k=='bye'?'bye':g.k=='H'?'½ bye':'0 bye'):rk[g.o]+g.c.toLowerCase()+(g.s==.5?'½':g.s)}</td>`}h+=`<td class="n"><b>${p.pts}</b></td></tr>`});
