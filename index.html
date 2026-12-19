@@ -66,7 +66,21 @@ function stats(S){const m={};S.players.forEach((p,i)=>m[p.id]={id:p.id,seed:i,pt
   if(y==1){b.wins++;if(otb)b.bw++}
   if(otb){w.cols.push('W');b.cols.push('B');b.blacks++}
   w.games.push({r:ri,o:g.b,c:'W',s:x});b.games.push({r:ri,o:g.w,c:'B',s:y})}));
- Object.values(m).forEach(p=>p.buch=p.opps.reduce((a,o)=>a+m[o].pts,0));return m}
+ fideBuch(S,m);return m}
+// Buchholz per FIDE Tie-Break Regulations C.07 (from 1 March 2026), Article 16 "unplayed rounds":
+// - an opponent's score is "adjusted": rounds they missed (zero-point bye, withdrawal) followed only by
+//   missed rounds or forfeit losses, or in the last round, count as draws (16.3);
+// - each of the player's own unplayed rounds (pairing bye, forfeit, missed round) counts as a game against a
+//   dummy whose score is the player's own score, capped at the scheduled opponent's adjusted score for a
+//   forfeit (16.4.1), or at half a point times the number of rounds for anything else (16.4.2).
+// Rounds whose result is not entered yet are left out. "Number of rounds" = rounds generated so far.
+function fideBuch(S,m){const R=S.rounds.length,P=Object.values(m);P.forEach(p=>p.rs=Array.from({length:R},()=>({t:'A'})));
+ S.rounds.forEach((r,ri)=>r.forEach(g=>{const w=m[g.w],b=g.b?m[g.b]:null;if(!w)return;
+  if(!g.res){w.rs[ri]={t:'P'};if(b)b.rs[ri]={t:'P'};return}
+  if(!b){w.rs[ri]={t:'BYE'};return}
+  const f=FF.includes(g.res),x=PT[g.res][0];w.rs[ri]={t:f?(x==1?'FW':'FL'):'G',o:g.b};b.rs[ri]={t:f?(x==1?'FL':'FW'):'G',o:g.w}}));
+ P.forEach(p=>p.adj=p.pts+.5*p.rs.filter((x,i)=>x.t=='A'&&p.rs.slice(i+1).every(y=>y.t=='A'||y.t=='FL')).length);
+ P.forEach(p=>p.buch=p.rs.reduce((a,x)=>a+(x.t=='G'?m[x.o].adj:x.t=='FW'||x.t=='FL'?Math.min(p.pts,m[x.o].adj):x.t=='P'?0:Math.min(p.pts,.5*R)),0))}
 const cmp=(a,b)=>b.pts-a.pts||b.de-a.de||b.buch-a.buch||b.wins-a.wins||b.blacks-a.blacks||b.bw-a.bw||a.seed-b.seed;
 function rank(S){const L=Object.values(stats(S));
  L.forEach(p=>{const g=L.filter(q=>q.pts==p.pts),full=g.every(a=>g.every(b=>a==b||a.opps.includes(b.id)));p.de=full?p.games.filter(x=>x.o&&g.some(q=>q.id==x.o)).reduce((a,x)=>a+x.s,0):0});
@@ -207,7 +221,7 @@ function vPairings(){const R=S.rounds,r=Math.min(vr,R.length-1);
 function vStand(){const L=rank(S),rk={};L.forEach(p=>rk[p.id]=p.rk);const N=S.rounds.length;
  let h=`<div class="w"><table><tr><th>Rk</th><th>Name</th><th>Rtg</th><th class="n">Pts</th><th class="n">DE</th><th class="n">Buchholz</th><th class="n">Wins</th><th class="n">Blacks</th><th class="n">Wins Blk</th></tr>`;
  L.forEach(p=>{const q=S.players.find(x=>x.id==p.id);h+=`<tr><td class="n">${p.rk}</td><td>${esc(q.title)} ${esc(q.name)}${q.out?' (w/d)':''}</td><td>${esc(q.rating)}</td><td class="n"><b>${p.pts}</b></td><td class="n">${p.de}</td><td class="n">${p.buch}</td><td class="n">${p.wins}</td><td class="n">${p.blacks}</td><td class="n">${p.bw}</td></tr>`});
- h+=`</table></div><p class="mut"><b>Tie-breaks, in order:</b> 1) Direct Encounter – points scored in games among the players tied on points, applied only if every tied player has played every other tied player; otherwise it is skipped (all equal) and the tie goes to Buchholz; 2) Buchholz – sum of opponents' current scores; bye rounds and unplayed/unreported games add 0; 3) Wins incl. byes (draws not wins); 4) Most Black (over-the-board games only, forfeits and byes excluded); 5) Wins with Black. Remaining ties: initial seed.</p>
+ h+=`</table></div><p class="mut"><b>Tie-breaks, in order:</b> 1) Direct Encounter – points scored in games among the players tied on points, applied only if every tied player has played every other tied player; otherwise it is skipped (all equal) and the tie goes to Buchholz; 2) Buchholz (FIDE method) – sum of opponents' scores; a round a player did not play (bye, forfeit, missed round) counts as a game against a virtual opponent with the player's own score, at most half a point per round played so far (for a forfeit, at most the scheduled opponent's score); an opponent's missed rounds after withdrawing count as draws; results not yet entered add 0; 3) Wins incl. byes (draws not wins); 4) Most Black (over-the-board games only, forfeits and byes excluded); 5) Wins with Black. Remaining ties: initial seed.</p>
 <h3>Crosstable</h3><div class="w"><table><tr><th>Rk</th><th>Name</th>${Array.from({length:N},(_,i)=>`<th class="n">R${i+1}</th>`).join('')}<th class="n">Pts</th></tr>`;
  L.forEach(p=>{h+=`<tr><td class="n">${p.rk}</td><td>${esc(nm(p.id))}</td>`;
   for(let i=0;i<N;i++){const g=p.games.find(x=>x.r==i);h+=`<td class="n">${!g?'':g.bye?'bye':rk[g.o]+g.c.toLowerCase()+(g.s==.5?'½':g.s)}</td>`}h+=`<td class="n"><b>${p.pts}</b></td></tr>`});
@@ -221,7 +235,16 @@ function runTests0(){const out=[],ok=(n,c)=>out.push((c?'PASS ':'FAIL ')+n),bak=
  S={name:'t',nid:5,warn:null,players:[1,2,3,4].map(id=>({id,name:'PQRS'[id-1]})),rounds:[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'0-1'},{w:2,b:4,res:'1-0'}]]};
  let r=rank(S).map(p=>p.id).join('');ok('ranking C,A,B,D (direct encounter A>B) = 3124 got '+r,r=='3124');
  const st=stats(S);ok('Buchholz A=3, wins B=1, blacks D=2, bw B=1',st[1].buch==3&&st[2].wins==1&&st[4].blacks==2&&st[2].bw==0+0||false);
- ok('bye counts as win and point',(()=>{const T={players:[{id:1}],rounds:[[{w:1,b:null,res:'bye'}]]},s=stats(T)[1];return s.pts==1&&s.wins==1&&s.buch==0})());
+ ok('bye counts as win and point',(()=>{const T={players:[{id:1}],rounds:[[{w:1,b:null,res:'bye'}]]},s=stats(T)[1];return s.pts==1&&s.wins==1&&s.buch==.5})());
+ {const B=T=>stats({players:T[0].map(id=>({id})),rounds:T[1]});let b;
+  b=B([[1,2,3],[[{w:1,b:2,res:'1-0'},{w:3,b:null,res:'bye'}],[{w:1,b:3,res:'1-0'},{w:2,b:null,res:'bye'}]]]);
+  ok('FIDE Buchholz: bye = virtual opponent with own score (2 and 3 get 3, 1 gets 2)',b[1].buch==2&&b[2].buch==3&&b[3].buch==3);
+  b=B([[1,2,3,4],[[{w:1,b:2,res:'+-'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'0.5'},{w:2,b:4,res:'1-0'}]]]);
+  ok('FIDE Buchholz: forfeit = own score capped at opponent score (forfeit loser 2 gets 1)',b[2].buch==1&&b[1].buch==2.5);
+  b=B([[1,2,3,4],[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'1-0'},{w:4,b:null,res:'bye'}],[{w:1,b:4,res:'1-0'},{w:3,b:null,res:'bye'}]]]);
+  ok('FIDE Buchholz: withdrawn opponent missed rounds count as draws (1 gets 4, 2 gets 3)',b[1].buch==4&&b[2].buch==3);
+  b=B([[1,2,3],[[{w:1,b:2,res:'1-0'}],[{w:3,b:1,res:'1-0'},{w:2,b:null,res:'bye'}]]]);
+  ok('FIDE Buchholz: late entrant missed round counts as loss for opponents, virtual opponent for self',b[1].buch==2&&b[3].buch==2);}
  setRes(0,0,'0-1');r=rank(S).map(p=>p.id).join('');ok('retro edit (R1 A-B -> 0-1) recalcs: B now above A, got '+r,r.indexOf('2')<r.indexOf('1'));
  ok('retro edit sets warning for round 2',S.warn&&S.warn.r==1);
  S={name:'t',nid:6,warn:null,players:[1,2,3,4,5].map(id=>({id})),rounds:[]};
