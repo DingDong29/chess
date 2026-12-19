@@ -25,8 +25,8 @@ footer{margin:24px 0 8px;border-top:2px dotted #e6b8bb;padding-top:8px}footer a{
 <script>
 // =====================================================================
 //  Swiss Manager – public website edition.
-//  Pairing, colour and tie-break rules below are copied unchanged from the
-//  original Swiss Manager app. Only saving/loading and the public views are new.
+//  Pairing follows the FIDE (Dutch) System (Handbook C.04.1-C.04.3, Feb 2026);
+//  tie-breaks follow the FIDE Tie-Break Regulations C.07 (March 2026).
 // =====================================================================
 const CFG=window.SITE_CONFIG||{},SITE=CFG.siteTitle||'Chess Tournaments';
 const KEY='swiss-mgr-v1',blank=()=>({name:'Swiss Open',players:[],rounds:[],warn:null,nid:1});
@@ -58,60 +58,209 @@ const PT={'1-0':[1,0],'0-1':[0,1],'0.5':[.5,.5],'+-':[1,0],'-+':[0,1]},FF=['+-',
 const LB={'1-0':'1 - 0','0-1':'0 - 1','0.5':'½ - ½','+-':'+ - (W forfeit win)','-+':'- + (B forfeit win)'};
 const nm=id=>S.players.find(p=>p.id==id)?.name||'?';
 // ---------- scoring ----------
-function stats(S){const m={};S.players.forEach((p,i)=>m[p.id]={id:p.id,seed:i,pts:0,opps:[],games:[],wins:0,blacks:0,bw:0,cols:[],bye:0,buch:0,de:0});
+// Requested byes are stored as games without an opponent: res 'H' = half-point bye, 'Z' = zero-point bye.
+// res 'bye' is the pairing-allocated bye (PAB, 1 point).
+const BYEPTS={bye:1,H:.5,Z:0};
+function stats(S){const m={};S.players.forEach((p,i)=>m[p.id]={id:p.id,seed:i,pts:0,opps:[],games:[],wins:0,blacks:0,bw:0,cols:[],bye:0,buch:0,bhc1:0,de:0});
  S.rounds.forEach((r,ri)=>r.forEach(g=>{const w=m[g.w];if(!g.res||!w)return;
-  if(!g.b){w.pts++;w.wins++;w.bye++;w.games.push({r:ri,bye:1,s:1});return}
-  const b=m[g.b],[x,y]=PT[g.res],otb=!FF.includes(g.res);
-  w.pts+=x;b.pts+=y;w.opps.push(g.b);b.opps.push(g.w);if(x==1)w.wins++;
+  if(!g.b){const s=BYEPTS[g.res]??0;w.pts+=s;if(g.res=='bye'){w.wins++;w.bye++}w.games.push({r:ri,bye:1,k:g.res,s});return}
+  const b=m[g.b];if(!b)return;const[x,y]=PT[g.res],otb=!FF.includes(g.res);
+  w.pts+=x;b.pts+=y;if(x==1)w.wins++;
   if(y==1){b.wins++;if(otb)b.bw++}
-  if(otb){w.cols.push('W');b.cols.push('B');b.blacks++}
-  w.games.push({r:ri,o:g.b,c:'W',s:x});b.games.push({r:ri,o:g.w,c:'B',s:y})}));
+  if(otb){w.cols.push('W');b.cols.push('B');b.blacks++;w.opps.push(g.b);b.opps.push(g.w)}
+  w.games.push({r:ri,o:g.b,c:'W',s:x,ff:!otb});b.games.push({r:ri,o:g.w,c:'B',s:y,ff:!otb})}));
  fideBuch(S,m);return m}
 // Buchholz per FIDE Tie-Break Regulations C.07 (from 1 March 2026), Article 16 "unplayed rounds":
-// - an opponent's score is "adjusted": rounds they missed (zero-point bye, withdrawal) followed only by
-//   missed rounds or forfeit losses, or in the last round, count as draws (16.3);
-// - each of the player's own unplayed rounds (pairing bye, forfeit, missed round) counts as a game against a
+// - an opponent's score is "adjusted": requested byes (half- or zero-point bye, rounds missed after withdrawal)
+//   followed only by voluntary unplayed rounds (requested byes, forfeit losses), or in the last round, count as draws (16.3);
+// - each of the player's own unplayed rounds (pairing bye, forfeit, requested bye, missed round) counts as a game against a
 //   dummy whose score is the player's own score, capped at the scheduled opponent's adjusted score for a
 //   forfeit (16.4.1), or at half a point times the number of rounds for anything else (16.4.2).
+// - Buchholz Cut-1 drops the lowest contribution; if the player has voluntary unplayed rounds, the lowest of those is cut (16.5).
 // Rounds whose result is not entered yet are left out. "Number of rounds" = rounds generated so far.
-function fideBuch(S,m){const R=S.rounds.length,P=Object.values(m);P.forEach(p=>p.rs=Array.from({length:R},()=>({t:'A'})));
+function fideBuch(S,m){const R=S.rounds.length,P=Object.values(m);P.forEach(p=>p.rs=Array.from({length:R},()=>({t:'A',a:0})));
  S.rounds.forEach((r,ri)=>r.forEach(g=>{const w=m[g.w],b=g.b?m[g.b]:null;if(!w)return;
   if(!g.res){w.rs[ri]={t:'P'};if(b)b.rs[ri]={t:'P'};return}
-  if(!b){w.rs[ri]={t:'BYE'};return}
+  if(!g.b){w.rs[ri]=g.res=='bye'?{t:'BYE'}:{t:'A',a:BYEPTS[g.res]??0};return}
+  if(!b)return;
   const f=FF.includes(g.res),x=PT[g.res][0];w.rs[ri]={t:f?(x==1?'FW':'FL'):'G',o:g.b};b.rs[ri]={t:f?(x==1?'FL':'FW'):'G',o:g.w}}));
- P.forEach(p=>p.adj=p.pts+.5*p.rs.filter((x,i)=>x.t=='A'&&p.rs.slice(i+1).every(y=>y.t=='A'||y.t=='FL')).length);
- P.forEach(p=>p.buch=p.rs.reduce((a,x)=>a+(x.t=='G'?m[x.o].adj:x.t=='FW'||x.t=='FL'?Math.min(p.pts,m[x.o].adj):x.t=='P'?0:Math.min(p.pts,.5*R)),0))}
-const cmp=(a,b)=>b.pts-a.pts||b.de-a.de||b.buch-a.buch||b.wins-a.wins||b.blacks-a.blacks||b.bw-a.bw||a.seed-b.seed;
-function rank(S){const L=Object.values(stats(S));
- L.forEach(p=>{const g=L.filter(q=>q.pts==p.pts),full=g.every(a=>g.every(b=>a==b||a.opps.includes(b.id)));p.de=full?p.games.filter(x=>x.o&&g.some(q=>q.id==x.o)).reduce((a,x)=>a+x.s,0):0});
- L.sort(cmp);L.forEach((p,i)=>p.rk=i+1);return L}
-// ---------- pairing ----------
-function pairNext(S,rounds){const st=stats({...S,rounds});
- const act=S.players.filter(p=>!p.out).map(p=>st[p.id]).sort((a,b)=>b.pts-a.pts||a.seed-b.seed);
- if(act.length<2)throw Error('Need at least 2 active players');
- const cc=(p,c)=>{const k=p.cols,n=k.length,d=k.filter(x=>x=='W').length-k.filter(x=>x=='B').length;
-  if(n>1&&k[n-1]==c&&k[n-2]==c)return 100;return(c=='W'?d:-d)>0?1+Math.abs(d):0};
- const hard=(p,c)=>{const k=p.cols,n=k.length;return n>1&&k[n-1]==c&&k[n-2]==c?100:0};
- const col=(a,b)=>{const la=a.cols.at(-1),lb=b.cols.at(-1),f=la&&la==lb?hard:cc;
-  const x=f(a,'W')+f(b,'B'),y=f(a,'B')+f(b,'W');
-  if(x!=y)return x<y?[a,b,x]:[b,a,y];
-  return(!la||la=='B')?[a,b,x]:[b,a,x]};
- const solve=(list,re)=>{const out=[];let n=0;
-  const go=L=>{if(!L.length)return true;if(++n>30000)return false;
-   const p=L[0],R=L.slice(1),m=L.filter(x=>x.pts==p.pts).length,t=Math.ceil(m/2)-1;
-   const c=R.map((q,i)=>({q,cost:Math.abs(p.pts-q.pts)*1000+col(p,q)[2]*10+Math.abs(i-t)})).filter(o=>re||!p.opps.includes(o.q.id)).sort((a,b)=>a.cost-b.cost);
-   for(const o of c){const[w,b]=col(p,o.q);out.push({w:w.id,b:b.id,res:null});if(go(R.filter(x=>x!=o.q)))return true;out.pop()}return false};
-  return go(list)?out:null};
- let res=null,bye=null;
- if(act.length%2){const cand=[...act].sort((a,b)=>a.bye-b.bye||a.pts-b.pts||act.indexOf(b)-act.indexOf(a));
-  for(const re of[false,true]){for(const c of cand){const r=solve(act.filter(x=>x!=c),re);if(r){res=r;bye=c;break}}if(res)break}}
- else for(const re of[false,true]){res=solve(act,re);if(res)break}
- if(!res)throw Error('Could not pair');
- if(!rounds.length)res.forEach((g,i)=>{if(i%2)[g.w,g.b]=[g.b,g.w]});
- if(bye)res.push({w:bye.id,b:null,res:'bye'});return res}
+ const vur=x=>x.t=='A'||x.t=='FL';
+ P.forEach(p=>p.adj=p.pts+p.rs.reduce((s,x,i)=>s+(x.t=='A'&&p.rs.slice(i+1).every(vur)?.5-x.a:0),0));
+ P.forEach(p=>{const c=[];p.rs.forEach(x=>{if(x.t=='P')return;
+   c.push({v:x.t=='G'?m[x.o].adj:x.t=='FW'||x.t=='FL'?Math.min(p.pts,m[x.o].adj):Math.min(p.pts,.5*R),vur:vur(x)})});
+  p.buch=c.reduce((a,x)=>a+x.v,0);
+  const pool=c.some(x=>x.vur)?c.filter(x=>x.vur):c;
+  p.bhc1=pool.length?p.buch-Math.min(...pool.map(x=>x.v)):0})}
+// Direct Encounter per C.07 Art. 6: over-the-board games only (6.1.1); if all tied players met, rank by those
+// points and reapply to every group still tied (6.2); if not all met, a player who is alone on top whatever the
+// missing results is ranked first, then the rest are re-examined (6.3). Returns id -> position (lower = better).
+function deOrder(G){const val=new Map();let pos=0;
+ const rec=g=>{if(g.length==1){val.set(g[0].id,pos++);return}
+  const ids=new Set(g.map(p=>p.id)),sc=new Map(),un=new Map();
+  g.forEach(p=>{const met=new Set();let s=0;p.games.forEach(x=>{if(x.o!=null&&!x.ff&&ids.has(x.o)){s+=x.s;met.add(x.o)}});sc.set(p.id,s);un.set(p.id,g.length-1-met.size)});
+  const tie=()=>{g.forEach(p=>val.set(p.id,pos));pos+=g.length};
+  if(g.every(p=>un.get(p.id)==0)){const srt=[...g].sort((a,b)=>sc.get(b.id)-sc.get(a.id)),subs=[];
+   srt.forEach(p=>{const s=subs.at(-1);if(s&&sc.get(s[0].id)==sc.get(p.id))s.push(p);else subs.push([p])});
+   if(subs.length==1)return tie();subs.forEach(rec);return}
+  const top=g.find(p=>g.every(q=>q==p||sc.get(p.id)>sc.get(q.id)+un.get(q.id)));
+  if(!top)return tie();val.set(top.id,pos++);rec(g.filter(p=>p!=top))};
+ rec(G);return val}
+// Tie-break orders the organiser can choose (published on the standings page, C.07 4.1.1).
+const TBS={de:{name:'Direct Encounter, Buchholz, Wins, Blacks, Wins with Black',keys:['de','buch','wins','blacks','bw']},
+ bh:{name:'Buchholz Cut-1, Buchholz, Direct Encounter, Wins, Blacks, Wins with Black',keys:['bhc1','buch','de','wins','blacks','bw']}};
+// Last resort: drawing of lots (C.07 4.2), done by the computer: a fixed pseudo-random number per player and tournament.
+const lot=(S,id)=>{let h=2166136261;for(const c of String(S.tid||S.name||'')+'#'+id){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return h>>>0};
+function rank(S){const L=Object.values(stats(S)),keys=['pts',...(TBS[S.tb]||TBS.de).keys];
+ L.forEach(p=>{const g=L.filter(q=>q.pts==p.pts),ids=new Set(g.map(q=>q.id));p.de=p.games.filter(x=>x.o!=null&&!x.ff&&ids.has(x.o)).reduce((a,x)=>a+x.s,0);p.lot=lot(S,p.id)});
+ const out=[];
+ const rec=(g,k)=>{if(g.length<2||k>=keys.length){out.push(...[...g].sort((a,b)=>a.lot-b.lot||a.seed-b.seed));return}
+  const key=keys[k];let v;
+  if(key=='de'){const o=deOrder(g);v=p=>-o.get(p.id)}else v=p=>p[key];
+  const srt=[...g].sort((a,b)=>v(b)-v(a)),subs=[];
+  srt.forEach(p=>{const s=subs.at(-1);if(s&&v(s[0])==v(p))s.push(p);else subs.push([p])});
+  subs.forEach(s=>rec(s,k+1))};
+ rec(L,0);out.forEach((p,i)=>p.rk=i+1);return out}
+// ---------- pairing: FIDE (Dutch) System, Handbook C.04.3 (from 1 Feb 2026) ----------
+// Player data for pairing. Unplayed games (byes, forfeits, absences) are skipped for colours (C.04.2 3.4) and
+// do not count as having met (C.04.2 3.5). A result not yet entered counts as a draw (C.04.2 3.1).
+function pState(S,rounds){const R=rounds.length,m={};
+ S.players.forEach((p,i)=>m[p.id]={id:p.id,tpn:i+1,out:!!p.out,sc:0,cols:[],opp:new Set(),uwin:0,unpl:0,fl:[]});
+ rounds.forEach((r,ri)=>{const before={},seen=new Set();for(const k in m)before[k]=m[k].sc;
+  r.forEach(g=>{const w=m[g.w];if(!w)return;seen.add(w.id);
+   if(!g.b){const s=BYEPTS[g.res]??0;w.sc+=s;w.unpl++;if(g.res=='bye')w.uwin=1;if(s>0)w.fl[ri]='D';return}
+   const b=m[g.b];if(!b)return;seen.add(b.id);const res=g.res||'0.5',[x,y]=PT[res];w.sc+=x;b.sc+=y;
+   if(FF.includes(res)){w.unpl++;b.unpl++;const v=x==1?w:b;v.uwin=1;v.fl[ri]='D';return}
+   w.cols.push('W');b.cols.push('B');w.opp.add(b.id);b.opp.add(w.id);
+   if(before[w.id]!=before[b.id]){const[h,l]=before[w.id]>before[b.id]?[w,b]:[b,w];h.fl[ri]='D';l.fl[ri]='U'}});
+  for(const k in m)if(!seen.has(m[k].id))m[k].unpl++});
+ Object.values(m).forEach(p=>{const k=p.cols,n=k.length,cd=k.filter(c=>c=='W').length-k.filter(c=>c=='B').length,last=k[n-1];p.cd=cd;
+  if(!n){p.pref=null;p.ps=0}
+  else if(cd>1||cd<-1||(n>1&&k[n-2]==last)){p.ps=3;p.pref=cd>1?'B':cd<-1?'W':last=='W'?'B':'W'}
+  else if(cd){p.ps=2;p.pref=cd>0?'B':'W'}
+  else{p.ps=1;p.pref=last=='W'?'B':'W'}
+  p.f1=p.fl[R-1]||null;p.f2=p.fl[R-2]||null});
+ return m}
+const prk=(a,b)=>b.sc-a.sc||a.tpn-b.tpn;
+// Colour allocation, C.04.3 Art. 5.2. Returns [white, black].
+function alloc(a,b,init){const hi=prk(a,b)<0?a:b,give=(p,c)=>{const o=p==a?b:a;return c=='W'?[p,o]:[o,p]};
+ if(a.pref&&b.pref&&a.pref!=b.pref)return give(a,a.pref);
+ if(a.pref&&!b.pref)return give(a,a.pref);
+ if(b.pref&&!a.pref)return give(b,b.pref);
+ if(a.pref){if(a.ps!=b.ps)return a.ps>b.ps?give(a,a.pref):give(b,b.pref);
+  if(a.ps==3&&Math.abs(a.cd)!=Math.abs(b.cd))return Math.abs(a.cd)>Math.abs(b.cd)?give(a,a.pref):give(b,b.pref)}
+ for(let i=1;i<=Math.min(a.cols.length,b.cols.length);i++){const x=a.cols[a.cols.length-i],y=b.cols[b.cols.length-i];if(x!=y)return give(a,x=='W'?'B':'W')}
+ if(hi.pref)return give(hi,hi.pref);
+ return give(hi,hi.tpn%2?init:init=='W'?'B':'W')}
+// Maximum cardinality matching in a general graph (Edmonds' blossom algorithm). adj = array of neighbour lists.
+function matchSize(n,adj){const match=new Int32Array(n).fill(-1),p=new Int32Array(n),base=new Int32Array(n),q=new Int32Array(n);let used,bl;
+ const lca=(a,b)=>{const u=new Uint8Array(n);for(;;){a=base[a];u[a]=1;if(match[a]==-1)break;a=p[match[a]]}for(;;){b=base[b];if(u[b])return b;b=p[match[b]]}};
+ const mark=(v,b,ch)=>{while(base[v]!=b){bl[base[v]]=bl[base[match[v]]]=1;p[v]=ch;ch=match[v];v=p[match[v]]}};
+ const find=root=>{used=new Uint8Array(n);p.fill(-1);for(let i=0;i<n;i++)base[i]=i;used[root]=1;let qh=0,qt=0;q[qt++]=root;
+  while(qh<qt){const v=q[qh++];for(const to of adj[v]){if(base[v]==base[to]||match[v]==to)continue;
+   if(to==root||match[to]!=-1&&p[match[to]]!=-1){const cb=lca(v,to);bl=new Uint8Array(n);mark(v,cb,to);mark(to,cb,v);
+    for(let i=0;i<n;i++)if(bl[base[i]]){base[i]=cb;if(!used[i]){used[i]=1;q[qt++]=i}}}
+   else if(p[to]==-1){p[to]=v;if(match[to]==-1)return to;used[match[to]]=1;q[qt++]=match[to]}}}return -1};
+ let c=0;for(let i=0;i<n;i++)if(match[i]==-1){const v=find(i);if(v!=-1){c++;let x=v;while(x!=-1){const pv=p[x],nx=match[pv];match[x]=pv;match[pv]=x;x=nx}}}
+ return{size:c,match}}
+function pairNext(S,rounds){const R=rounds.length,m=pState(S,rounds),init=S.initColour=='B'?'B':'W';
+ const lastRd=+S.totalRounds>0&&R==+S.totalRounds-1,req=(S.req&&S.req[R])||{};
+ const P=Object.values(m).filter(p=>!p.out&&!req[p.id]).sort(prk);
+ if(P.length<2)throw Error('Need at least 2 active players');
+ P.forEach(p=>p.top=lastRd&&p.sc>R/2); // topscorers (C.04.3 1.8)
+ // Absolute criteria C1 (no rematch) and C3 (non-topscorers with the same absolute colour preference may not meet)
+ const ok=(a,b)=>!a.opp.has(b.id)&&!(a.ps==3&&b.ps==3&&a.pref==b.pref&&!a.top&&!b.top);
+ const byeOK=p=>!p.uwin; // C2: no second PAB, nor after scoring a win without playing
+ // C4: can these players all be paired (one PAB if odd)?
+ const cache=new Map();
+ const mm=(L,dummy)=>{const n=L.length+(dummy?1:0),adj=Array.from({length:n},()=>[]);
+  for(let i=0;i<L.length;i++)for(let j=i+1;j<L.length;j++)if(ok(L[i],L[j])){adj[i].push(j);adj[j].push(i)}
+  if(dummy)L.forEach((p,i)=>{if(byeOK(p)){adj[i].push(n-1);adj[n-1].push(i)}});return matchSize(n,adj)};
+ const complete=L=>{const k=L.map(p=>p.id).sort((a,b)=>a-b).join();if(cache.has(k))return cache.get(k);
+  const odd=L.length%2,r=mm(L,odd).size*2==L.length+odd;cache.set(k,r);return r};
+ if(!complete(P))throw Error('No legal pairing exists: every possible pairing would repeat a game, give a second bye, or break the colour rules. Withdraw a player or check the results.');
+ const groups=[];P.forEach(p=>{const g=groups.at(-1);if(g&&g[0].sc==p.sc)g.push(p);else groups.push([p])});
+ const pairs=[];let mdp=[],pab=null;
+ for(let gi=0;gi<groups.length;gi++){
+  const res=groups[gi],lower=groups.slice(gi+1).flat(),isLast=gi==groups.length-1,next=groups[gi+1]||[];
+  const best=bracket(mdp,res,lower,isLast,next);
+  pairs.push(...best.pairs);mdp=best.down;if(isLast&&mdp.length)pab=mdp[0]}
+ // Board order (C.04.2 4.2): higher-ranked player's score, combined score, higher-ranked player's number.
+ const G=pairs.map(([a,b])=>{const h=prk(a,b)<0?a:b,l=h==a?b:a,[w,k]=alloc(a,b,init);return{h,l,w,k}});
+ G.sort((x,y)=>y.h.sc-x.h.sc||(y.h.sc+y.l.sc)-(x.h.sc+x.l.sc)||x.h.tpn-y.h.tpn);
+ const out=G.map(x=>({w:x.w.id,b:x.k.id,res:null}));
+ if(pab)out.push({w:pab.id,b:null,res:'bye'});
+ S.players.forEach(p=>{if(!p.out&&req[p.id])out.push({w:p.id,b:null,res:req[p.id]=='H'?'H':'Z'})});
+ return out;
+
+ // ----- one pairing bracket (C.04.3 Art. 3 and 4) -----
+ function bracket(M,Rs,lower,isLast,next){
+  M=[...M].sort(prk);const all=[...M,...Rs],resSet=new Set(Rs);
+  const cmpV=(a,b)=>{for(let i=0;i<a.length;i++){const x=a[i],y=b[i];
+    if(Array.isArray(x)){for(let j=0;j<Math.max(x.length,y.length);j++){const d=(x[j]??-1)-(y[j]??-1);if(d)return d}}else if(x!=y)return x-y}return 0};
+  // lower bounds used to recognise a perfect candidate
+  const lb6=all.length-2*mm(all,false).size;
+  const eligible=all.filter(byeOK),minSc=eligible.length?Math.min(...eligible.map(p=>p.sc)):0;
+  const minUn=eligible.length?Math.min(...eligible.filter(p=>p.sc==minSc).map(p=>p.unpl)):0;
+  let best=null,bestV=null,evals=0,steps=0,halt=false;const t0=Date.now(),LIMIT=4000,TIME=2500;
+  const stop=()=>{if(evals>=LIMIT||steps>400000||Date.now()-t0>TIME)halt=true;return halt};
+  const nextAlone=next.length-2*mm(next,false).size;
+  // returns 0 = breaks an absolute criterion, 1 = valid, 2 = perfect (nothing better possible)
+  const evalC=(ps,down)=>{
+   if(isLast){if(down.length>1||(down.length==1&&!byeOK(down[0])))return 0}
+   else if(!complete([...down,...lower]))return 0;
+   evals++;
+   let c10=0,c11=0,c12=0,c13=0,c15=0,c17=0;const d18=[],d19=[],d20=[],d21=[];
+   ps.forEach(([a,b])=>{const[w,k]=alloc(a,b,init);
+    [[w,'W'],[k,'B']].forEach(([p,c])=>{if(p.pref&&p.pref!=c){c12++;if(p.ps>=2)c13++}
+     if(a.top||b.top){const cd=p.cd+(c=='W'?1:-1);if(cd>2||cd<-2)c10++;const n=p.cols.length;if(n>1&&p.cols[n-1]==c&&p.cols[n-2]==c)c11++}});
+    if(a.sc!=b.sc){const[h,l]=a.sc>b.sc?[a,b]:[b,a],d=h.sc-l.sc;
+     if(l.f1=='U')c15++;if(l.f2=='U')c17++;if(h.f1=='D')d18.push(d);if(l.f1=='U')d19.push(d);if(h.f2=='D')d20.push(d);if(l.f2=='U')d21.push(d)}});
+   const sd=a=>a.sort((x,y)=>y-x),pd=isLast&&down.length?down[0]:null,nb=[...down,...next];
+   const v8=isLast?0:nb.length-2*mm(nb,false).size;
+   const v=[pd?pd.sc:0,down.length,sd(down.map(p=>p.sc)),v8,pd?pd.unpl:0,c10,c11,c12,c13,
+    down.filter(p=>resSet.has(p)&&p.f1=='D').length,c15,down.filter(p=>resSet.has(p)&&p.f2=='D').length,c17,sd(d18),sd(d19),sd(d20),sd(d21)];
+   if(!best||cmpV(v,bestV)<0){best={pairs:ps.map(x=>x.slice()),down:down.slice()};bestV=v}
+   const P2=ps.length,fl=ps.flat(),wP=fl.filter(p=>p.pref=='W'),bP=fl.filter(p=>p.pref=='B');
+   const lb12=Math.max(0,wP.length-P2)+Math.max(0,bP.length-P2),lb13=Math.max(0,wP.filter(p=>p.ps>=2).length-P2)+Math.max(0,bP.filter(p=>p.ps>=2).length-P2);
+   const perfect=v[0]<=(pd?minSc:0)&&v[1]<=lb6&&v8<=Math.max(nb.length%2,nextAlone-down.length)&&v[4]<=(pd?minUn:0)&&!c10&&!c11&&c12<=lb12&&c13<=lb13&&v.slice(9).every(x=>Array.isArray(x)?!x.length:!x);
+   if(perfect)halt=true;return perfect?2:1};
+  // S2 transpositions in lexicographic order of BSN, pruned by the absolute criteria. cb(sel,rest) -> found?
+  const trans=(S1,S2,cb)=>{const sel=[],used=new Array(S2.length).fill(false);let found=false;
+   const go=i=>{steps++;if(halt||stop())return;
+    if(i==S1.length){if(cb(sel,S2.filter((_,j)=>!used[j])))found=true;return}
+    for(let j=0;j<S2.length&&!halt;j++){if(used[j]||!ok(S1[i],S2[j]))continue;used[j]=true;sel.push(S2[j]);go(i+1);sel.pop();used[j]=false}};
+   go(0);return found};
+  const binom=(n,k)=>{let r=1;for(let i=0;i<k;i++)r=r*(n-i)/(i+1);return r};
+  const comb=(arr,k,cap=5000)=>{const r=[];const f=(s,c)=>{if(r.length>=cap)return;if(c.length==k){r.push(c.slice());return}for(let i=s;i<arr.length;i++){c.push(arr[i]);f(i+1,c);c.pop()}};f(0,[]);return r};
+  const cmpDesc=(x,y)=>{const a=[...x].sort((p,q)=>q-p),b=[...y].sort((p,q)=>q-p);for(let i=0;i<a.length;i++)if(a[i]!=b[i])return b[i]-a[i];return 0};
+  const cmpAsc=(x,y)=>{for(let i=0;i<x.length;i++)if(x[i]!=y[i])return x[i]-y[i];return 0};
+  // exchanges between the original S1 and S2 (C.04.3 4.3.3), in their prescribed order; indices = BSN-1
+  const exchanges=function*(n1,n){yield[[],[]];const A=[...Array(n1).keys()],B=[...Array(n-n1).keys()].map(x=>x+n1),sum=x=>x.reduce((s,y)=>s+y,0);
+   for(let k=1;k<=Math.min(n1,n-n1);k++){if(binom(n1,k)*binom(n-n1,k)>20000)return;
+    const L=[];comb(A,k).forEach(a=>comb(B,k).forEach(b=>L.push([a,b])));
+    L.sort((x,y)=>Math.abs(sum(x[1])-sum(x[0]))-Math.abs(sum(y[1])-sum(y[0]))||cmpDesc(x[0],y[0])||cmpAsc(x[1],y[1]));yield*L}};
+  // homogeneous bracket or remainder: S1 = first MaxPairs players, S2 = the rest. cb(pairs,rest) -> found?
+  const hom=(L,cb)=>{for(let p=Math.floor(L.length/2);p>=0;p--){let found=false;
+    for(const[ea,eb]of exchanges(p,L.length)){const idx=[...Array(L.length).keys()],s1=idx.filter(i=>i<p&&!ea.includes(i)).concat(eb).sort((a,b)=>a-b),s2=idx.filter(i=>!s1.includes(i));
+     const S1=s1.map(i=>L[i]),S2=s2.map(i=>L[i]);
+     if(trans(S1,S2,(sel,rest)=>cb(S1.map((x,i)=>[x,sel[i]]),rest)))found=true;if(halt)return found}
+    if(found)return true}return false};
+  if(!M.length)hom(Rs,(ps,rest)=>evalC(ps,rest)>0);
+  else for(let m1=Math.min(M.length,Rs.length);m1>=0&&!halt;m1--){let found=false;
+   for(const S1 of comb(M,m1,200)){const limbo=M.filter(x=>!S1.includes(x));
+    if(trans(S1,Rs,(sel,rem)=>{const mp=S1.map((x,i)=>[x,sel[i]]);return hom(rem,(ps,rest)=>evalC([...mp,...ps],[...limbo,...rest])>0)}))found=true;
+    if(halt)break}
+   if(found)break}
+  if(best)return best;
+  // safety net: take the bracket's pairs from a complete matching of the bracket and all lower players
+  const L=[...all,...lower],odd=L.length%2,r=mm(L,odd),ps=[],down=[];
+  all.forEach((p,i)=>{const j=r.match[i];if(j>=0&&j<all.length){if(j>i)ps.push([p,all[j]])}else down.push(p)});
+  return{pairs:ps,down}}}
+
 // ---------- actions ----------
 function nextRound(f){const last=S.rounds[S.rounds.length-1];
- if(!f&&last&&last.some(g=>!g.res))return ask('Some results of the current round are missing. Generate anyway?',()=>nextRound(1));
+ if(!f&&last&&last.some(g=>!g.res))return ask('Some results of the current round are missing. Generate anyway? Missing results count as draws for this pairing (FIDE C.04.2 3.1).',()=>nextRound(1));
+ if(!S.rounds.length&&S.initColour!='W'&&S.initColour!='B')S.initColour=Math.random()<.5?'W':'B';
  try{S.rounds.push(pairNext(S,S.rounds));S.warn=null;vr=S.rounds.length-1;save();render()}catch(e){ask(e.message,0,1)}}
 function setRes(r,i,v){S.rounds[r][i].res=v||null;if(r<S.rounds.length-1)S.warn={r:r+1};save();render()}
 function regen(f){const r=S.rounds.length-1;if(!f&&S.rounds[r].some(g=>g.res&&g.b))return ask('Results entered in the current round will be discarded. Continue?',()=>regen(1));
@@ -124,12 +273,23 @@ function parse(){const t=document.getElementById('ta').value.split(/\n/).map(x=>
   if(o.name)a.push(o)});
  if(S.rounds.length){a.sort(seedCmp);a.forEach(addP)}else{a.forEach(addP);S.players.sort(seedCmp)}save();render()}
 const ln=n=>String(n||'').trim().split(/\s+/).pop();
-const seedCmp=(x,y)=>(+y.rating||0)-(+x.rating||0)||ln(x.name).localeCompare(ln(y.name),undefined,{sensitivity:'base'})||String(x.name).localeCompare(y.name);
+const TTL=['GM','IM','WGM','FM','WIM','CM','WFM','WCM'],tti=t=>{const i=TTL.indexOf(String(t||'').trim().toUpperCase());return i<0?99:i};
+const seedCmp=(x,y)=>(+y.rating||0)-(+x.rating||0)||tti(x.title)-tti(y.title)||ln(x.name).localeCompare(ln(y.name),undefined,{sensitivity:'base'})||String(x.name).localeCompare(y.name);
 function sortSeeds(){if(S.rounds.length)return;S.players.sort(seedCmp);save();render()}
 function upd(id,k,v){S.players.find(p=>p.id==id)[k]=v;save()}
 function rm(id){const p=S.players.find(p=>p.id==id);if(S.rounds.length){p.out=!p.out}else S.players=S.players.filter(x=>x!=p);save();render()}
 function exp(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));a.download=S.name.replace(/\W+/g,'_')+'.json';a.click()}
 function imp(el){const f=el.files[0];if(!f)return;f.text().then(t=>{try{const o=JSON.parse(t);if(!o.players||!o.rounds)throw 0;o.tid=mk('').tid;o.visible=false;S=o;tab='players';save();render()}catch(e){ask('Invalid file',0,1)}})}
+// FIDE TRF-16 export (for FIDE-endorsed pairing checkers)
+function trf(){const L=rank(S),rk={},pts={};L.forEach(p=>{rk[p.id]=p.rk;pts[p.id]=p.pts});const sn={};S.players.forEach((p,i)=>sn[p.id]=i+1);
+ const pad=(v,n,r)=>{v=String(v??'');return r?v.slice(0,n).padStart(n):v.slice(0,n).padEnd(n)};
+ const out=['012 '+S.name,'062 '+S.players.length,'XXR '+(S.totalRounds||S.rounds.length)];if(S.initColour)out.push('XXC '+(S.initColour=='B'?'black1':'white1'));
+ S.players.forEach((p,i)=>{let l='001 '+pad(i+1,4,1)+'  '+pad(p.title,3,1)+' '+pad(p.name,33)+' '+pad(p.rating,4,1)+' '+pad('',3)+' '+pad('',11)+' '+pad('',10)+' '+pad(pts[p.id].toFixed(1),4,1)+' '+pad(rk[p.id],4,1);
+  S.rounds.forEach(r=>{const g=r.find(x=>x.w==p.id||x.b==p.id);let o='0000',c='-',x='Z';
+   if(g&&!g.b)x={bye:'U',H:'H',Z:'Z'}[g.res]||'Z';
+   else if(g){const w=g.w==p.id;o=pad(sn[w?g.b:g.w],4,1);c=w?'w':'b';const t={'1-0':['1','0'],'0-1':['0','1'],'0.5':['=','='],'+-':['+','-'],'-+':['-','+']}[g.res];x=t?t[w?0:1]:' '}
+   l+='  '+o+' '+c+' '+x});out.push(l)});
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out.join('\r\n')+'\r\n'],{type:'text/plain'}));a.download=S.name.replace(/\W+/g,'_')+'.trf';a.click()}
 function expAll(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({backup:new Date().toISOString(),tournaments:Object.values(DB.ts)},null,1)],{type:'application/json'}));a.download='all_tournaments_'+new Date().toISOString().slice(0,10)+'.json';a.click()}
 // ---------- sign-in ----------
 function login(){const d=document.createElement('div');d.style.cssText='position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;z-index:99';
@@ -188,6 +348,7 @@ function renderAdmin(notice){document.getElementById('hd').innerHTML=`♟ <input
  document.getElementById('nav').innerHTML=[['players','Players & Upload'],['pairings','Pairings'],['standings','Standings / Crosstable'],['tests','Self-tests']].map(([k,l])=>`<button class="${tab==k?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('');
  document.getElementById('v').innerHTML=notice+{players:vPlayers,pairings:vPairings,standings:vStand,tests:()=>'<button class="p" onclick="runTests()">Run tests</button><div id="t"></div>'}[tab]()}
 // ----- public (read-only) views -----
+const BYEL={bye:['1','bye'],H:['½','½-point bye (requested)'],Z:['0','0-point bye (requested)']};
 const VL={'1-0':'1 - 0','0-1':'0 - 1','0.5':'½ - ½','+-':'+ - −','-+':'− - +'};
 const pn=id=>{const p=S.players.find(p=>p.id==id);return p?(p.title?`<span class="mut">${esc(p.title)}</span> `:'')+esc(p.name)+(p.rating?` <span class="mut">${esc(p.rating)}</span>`:''):'?'};
 function pPairings(){const R=S.rounds;if(!R.length)return '<p>Round 1 pairings have not been published yet.</p>'+pPlayers();
@@ -197,69 +358,106 @@ function pPairings(){const R=S.rounds;if(!R.length)return '<p>Round 1 pairings h
  <h3>Round ${r+1} <span class="mut">${done<R[r].length?`(${done} of ${R[r].length} results in)`:'(complete)'}</span></h3>
  <div class="w"><table class="pub"><tr><th class="n">Bd</th><th class="n">No.</th><th>White</th><th class="n">Pts</th><th class="n">Result</th><th class="n">Pts</th><th>Black</th><th class="n">No.</th></tr>`;
  R[r].forEach((g,i)=>h+=g.b?`<tr><td class="n">${i+1}</td><td class="n">${sn[g.w]}</td><td>${pn(g.w)}</td><td class="n">${st[g.w]?.pts??0}</td><td class="n"><b>${g.res?VL[g.res]:''}</b></td><td class="n">${st[g.b]?.pts??0}</td><td>${pn(g.b)}</td><td class="n">${sn[g.b]}</td></tr>`
-  :`<tr><td class="n">–</td><td class="n">${sn[g.w]}</td><td>${pn(g.w)}</td><td class="n">${st[g.w]?.pts??0}</td><td class="n"><b>1</b></td><td></td><td class="mut">bye</td><td></td></tr>`);
+  :`<tr><td class="n">–</td><td class="n">${sn[g.w]}</td><td>${pn(g.w)}</td><td class="n">${st[g.w]?.pts??0}</td><td class="n"><b>${BYEL[g.res][0]}</b></td><td></td><td class="mut">${BYEL[g.res][1]}</td><td></td></tr>`);
  return h+'</table></div><p class="mut">Pts = points before this round. + − / − + = win by forfeit.</p>'}
+function setReq(id,v){const R=S.rounds.length;S.req=S.req||{};S.req[R]=S.req[R]||{};if(v)S.req[R][id]=v;else delete S.req[R][id];save();render()}
 function pStand(){const N=S.rounds.length;if(!N)return '<p>Standings will appear after Round 1.</p>';
  const inc=S.rounds[N-1].some(g=>!g.res);
  return `<h3>Standings after Round ${N}</h3>`+(inc?`<p class="warn">Round ${N} is still in progress. Standings include the results entered so far.</p>`:'')+vStand().replace(/<table>/g,'<table class="pub">')}
 function pPlayers(){return `<h3>Starting rank (${S.players.length} players)</h3><div class="w"><table class="pub"><tr><th class="n">No.</th><th>Title</th><th>Name</th><th class="n">Rating</th><th>Club</th></tr>${S.players.map((p,i)=>`<tr><td class="n">${i+1}</td><td>${esc(p.title)}</td><td>${esc(p.name)}${p.out?' <span class="mut">(withdrawn)</span>':''}</td><td class="n">${esc(p.rating)}</td><td>${esc(p.club)}</td></tr>`).join('')}</table></div>`}
-// ----- organiser views (unchanged from the original app) -----
-function vPlayers(){return `<p class="mut">Paste lines: <b>Name, Rating, Title, Club</b> (rating/title/club optional; comma, semicolon or tab). Seeding: rating high to low; players without a rating follow, sorted alphabetically by last name (last word of the name). Use <b>Sort seeding</b> after editing ratings (before round 1). No external lookups.</p>
+// ----- organiser views -----
+function vPlayers(){return `<p class="mut">Paste lines: <b>Name, Rating, Title, Club</b> (rating/title/club optional; comma, semicolon or tab). Seeding (FIDE C.04.2 2.2): rating high to low, then FIDE title (GM, IM, WGM, FM, WIM, CM, WFM, WCM), then alphabetically by last name (last word of the name); players without a rating follow. Use <b>Sort seeding</b> after editing ratings (before round 1). No external lookups.</p>
 <textarea id="ta" placeholder="Magnus Carlsen, 2830, GM, NOR"></textarea><div class="row"><button class="p" onclick="parse()">Add pasted players</button>
 <button onclick="this.nextElementSibling.click()">Load CSV file</button><input type="file" hidden accept=".csv,.txt" onchange="this.files[0].text().then(t=>{document.getElementById('ta').value=t})">
 <button onclick="addP({name:'New player'});save();render()">+ Add one</button><button onclick="sortSeeds()" ${S.rounds.length?'disabled':''}>Sort seeding</button></div>
-<div class="w"><table><tr><th>#</th><th>Name</th><th>Rating</th><th>Title</th><th>Club</th><th></th></tr>${S.players.map((p,i)=>`<tr style="${p.out?'opacity:.5':''}"><td class="n">${i+1}</td>${['name','rating','title','club'].map(k=>`<td><input value="${esc(p[k])}" onchange="upd(${p.id},'${k}',this.value)"></td>`).join('')}<td><button onclick="rm(${p.id})">${S.rounds.length?(p.out?'Reinstate':'Withdraw'):'Remove'}</button></td></tr>`).join('')}</table></div>
-<p class="mut">After round 1 starts, players can be withdrawn (skipped in future pairings) instead of deleted; new players may be added any time and join with 0 points.</p>`}
+<div class="w"><table><tr><th>#</th><th>Name</th><th>Rating</th><th>Title</th><th>Club</th><th>Round ${S.rounds.length+1}</th><th></th></tr>${S.players.map((p,i)=>{const q=((S.req||{})[S.rounds.length]||{})[p.id]||'';return `<tr style="${p.out?'opacity:.5':''}"><td class="n">${i+1}</td>${['name','rating','title','club'].map(k=>`<td><input value="${esc(p[k])}" onchange="upd(${p.id},'${k}',this.value)"></td>`).join('')}<td><select onchange="setReq(${p.id},this.value)" ${p.out?'disabled':''}><option value="">Play</option><option value="H" ${q=='H'?'selected':''}>½-point bye</option><option value="Z" ${q=='Z'?'selected':''}>0-point bye</option></select></td><td><button onclick="rm(${p.id})">${S.rounds.length?(p.out?'Reinstate':'Withdraw'):'Remove'}</button></td></tr>`}).join('')}</table></div>
+<p class="mut">After round 1 starts, players can be withdrawn (skipped in future pairings) instead of deleted; new players may be added any time and join with 0 points. A player who asks to sit out the next round gets a requested ½-point or 0-point bye there and is not paired.</p>`}
 function vPairings(){const R=S.rounds,r=Math.min(vr,R.length-1);
- let h=`<div class="row"><button class="p" onclick="nextRound()">Generate Round ${R.length+1}</button>${R.length?`<button onclick="delRound()">Delete last round</button>`:''}</div>`;
+ const ic=S.initColour||'';
+ let h=`<div class="adm row"><label>Planned rounds <input type="number" min="1" style="width:64px" value="${esc(S.totalRounds||'')}" onchange="S.totalRounds=+this.value||'';save()"></label>
+ <label>Initial colour ${R.length?`<b>${ic=='B'?'Black':'White'}</b> <span class="mut">(for the odd starting numbers)</span>`:`<select onchange="S.initColour=this.value;save()"><option value="">Draw by lot</option><option value="W" ${ic=='W'?'selected':''}>White</option><option value="B" ${ic=='B'?'selected':''}>Black</option></select>`}</label>
+ <label>Tie-breaks <select onchange="S.tb=this.value;save();render()">${Object.entries(TBS).map(([k,t])=>`<option value="${k}" ${(S.tb||'de')==k?'selected':''}>${t.name}</option>`).join('')}</select></label>
+ <button onclick="trf()" title="FIDE TRF file, for checking pairings with a FIDE-endorsed pairing checker">Export TRF</button></div>
+ <p class="mut">Pairings use the FIDE (Dutch) System. Set the planned number of rounds before the last round: the last-round colour exceptions for leaders depend on it. Announce the tie-break order before round 1.</p>
+ <div class="row"><button class="p" onclick="nextRound()">Generate Round ${R.length+1}</button>${R.length?`<button onclick="delRound()">Delete last round</button>`:''}</div>`;
  if(S.warn)h+=`<div class="warn"><b>⚠ A past result changed after Round ${S.warn.r+1} pairings were created.</b> Scores and standings are already recalculated. Current pairings may no longer be ideal.<div class="row"><button class="p" onclick="regen()">Regenerate Round ${S.warn.r+1} pairings</button><button onclick="S.warn=null;save();render()">Keep current pairings</button></div></div>`;
  if(!R.length)return h+'<p class="mut">No rounds yet. Add players, then generate Round 1.</p>';
  h+=`<div class="row">${R.map((_,i)=>`<button class="${i==r?'p':''}" onclick="vr=${i};render()">R${i+1}</button>`).join('')}</div>
 <div class="w"><table><tr><th>Bd</th><th>White</th><th>Result</th><th>Black</th></tr>`;
- R[r].forEach((g,i)=>h+=g.b?`<tr><td class="n">${i+1}</td><td>${esc(nm(g.w))}</td><td><select onchange="setRes(${r},${i},this.value)"><option value="">–</option>${Object.keys(LB).map(k=>`<option value="${k}" ${g.res==k?'selected':''}>${LB[k]}</option>`).join('')}</select></td><td>${esc(nm(g.b))}</td></tr>`:`<tr><td class="n">–</td><td>${esc(nm(g.w))}</td><td>bye (1 pt)</td><td class="mut">—</td></tr>`);
+ R[r].forEach((g,i)=>h+=g.b?`<tr><td class="n">${i+1}</td><td>${esc(nm(g.w))}</td><td><select onchange="setRes(${r},${i},this.value)"><option value="">–</option>${Object.keys(LB).map(k=>`<option value="${k}" ${g.res==k?'selected':''}>${LB[k]}</option>`).join('')}</select></td><td>${esc(nm(g.b))}</td></tr>`:`<tr><td class="n">–</td><td>${esc(nm(g.w))}</td><td>${BYEL[g.res][1]} (${BYEL[g.res][0]} pt)</td><td class="mut">—</td></tr>`);
  return h+'</table></div>'}
-function vStand(){const L=rank(S),rk={};L.forEach(p=>rk[p.id]=p.rk);const N=S.rounds.length;
- let h=`<div class="w"><table><tr><th>Rk</th><th>Name</th><th>Rtg</th><th class="n">Pts</th><th class="n">DE</th><th class="n">Buchholz</th><th class="n">Wins</th><th class="n">Blacks</th><th class="n">Wins Blk</th></tr>`;
- L.forEach(p=>{const q=S.players.find(x=>x.id==p.id);h+=`<tr><td class="n">${p.rk}</td><td>${esc(q.title)} ${esc(q.name)}${q.out?' (w/d)':''}</td><td>${esc(q.rating)}</td><td class="n"><b>${p.pts}</b></td><td class="n">${p.de}</td><td class="n">${p.buch}</td><td class="n">${p.wins}</td><td class="n">${p.blacks}</td><td class="n">${p.bw}</td></tr>`});
- h+=`</table></div><p class="mut"><b>Tie-breaks, in order:</b> 1) Direct Encounter – points scored in games among the players tied on points, applied only if every tied player has played every other tied player; otherwise it is skipped (all equal) and the tie goes to Buchholz; 2) Buchholz (FIDE method) – sum of opponents' scores; a round a player did not play (bye, forfeit, missed round) counts as a game against a virtual opponent with the player's own score, at most half a point per round played so far (for a forfeit, at most the scheduled opponent's score); an opponent's missed rounds after withdrawing count as draws; results not yet entered add 0; 3) Wins incl. byes (draws not wins); 4) Most Black (over-the-board games only, forfeits and byes excluded); 5) Wins with Black. Remaining ties: initial seed.</p>
+const TBL={de:['DE','Direct Encounter – points scored in over-the-board games among the players still tied (forfeits excluded). If all of them have met, they are ranked by those points and the rule is applied again to any group still tied. If not all have met, a player who would be top whatever the missing games gave is ranked first, and the rest are examined again; otherwise the tie goes on to the next tie-break (FIDE C.07 Art. 6)'],
+ bhc1:['BH-C1','Buchholz Cut-1 – Buchholz without its lowest contribution; if the player has rounds they chose not to play (requested bye, forfeit loss, absence), the lowest of those is cut instead (C.07 16.5)'],
+ buch:['Buchholz','Buchholz (FIDE method) – sum of opponents\' scores; a round a player did not play (bye, forfeit, missed round) counts as a game against a virtual opponent with the player\'s own score, at most half a point per round played so far (for a forfeit, at most the scheduled opponent\'s score); an opponent\'s requested byes or missed rounds that are followed only by such rounds, or fall in the last round, count as draws; results not yet entered add 0 (C.07 Art. 16)'],
+ wins:['Wins','Wins, including byes and forfeit wins (C.07 7.1)'],blacks:['Blacks','Games played with Black, over the board only (C.07 7.3)'],bw:['Wins Blk','Games won with Black, over the board only (C.07 7.4)']};
+function vStand(){const L=rank(S),rk={};L.forEach(p=>rk[p.id]=p.rk);const N=S.rounds.length,K=(TBS[S.tb]||TBS.de).keys;
+ let h=`<div class="w"><table><tr><th>Rk</th><th>Name</th><th>Rtg</th><th class="n">Pts</th>${K.map(k=>`<th class="n">${TBL[k][0]}</th>`).join('')}</tr>`;
+ L.forEach(p=>{const q=S.players.find(x=>x.id==p.id);h+=`<tr><td class="n">${p.rk}</td><td>${esc(q.title)} ${esc(q.name)}${q.out?' (w/d)':''}</td><td>${esc(q.rating)}</td><td class="n"><b>${p.pts}</b></td>${K.map(k=>`<td class="n">${p[k]}</td>`).join('')}</tr>`});
+ h+=`</table></div><p class="mut"><b>Tie-breaks, in order:</b> ${K.map((k,i)=>(i+1)+') '+TBL[k][1]).join('; ')}. Remaining ties: drawing of lots, done by the computer (C.07 4.2). The DE column shows points among all players on the same score.</p>
 <h3>Crosstable</h3><div class="w"><table><tr><th>Rk</th><th>Name</th>${Array.from({length:N},(_,i)=>`<th class="n">R${i+1}</th>`).join('')}<th class="n">Pts</th></tr>`;
  L.forEach(p=>{h+=`<tr><td class="n">${p.rk}</td><td>${esc(nm(p.id))}</td>`;
-  for(let i=0;i<N;i++){const g=p.games.find(x=>x.r==i);h+=`<td class="n">${!g?'':g.bye?'bye':rk[g.o]+g.c.toLowerCase()+(g.s==.5?'½':g.s)}</td>`}h+=`<td class="n"><b>${p.pts}</b></td></tr>`});
+  for(let i=0;i<N;i++){const g=p.games.find(x=>x.r==i);h+=`<td class="n">${!g?'':g.bye?(g.k=='bye'?'bye':g.k=='H'?'½ bye':'0 bye'):rk[g.o]+g.c.toLowerCase()+(g.s==.5?'½':g.s)}</td>`}h+=`<td class="n"><b>${p.pts}</b></td></tr>`});
  return h+'</table></div><p class="mut">Cell = opponent rank, colour (w/b), score.</p>'}
 // ---------- tests ----------
 function runTests(){TESTING=true;try{runTests0()}finally{TESTING=false;if(held){const h=held;held=null;onData(...h)}}}
-function runTests0(){const out=[],ok=(n,c)=>out.push((c?'PASS ':'FAIL ')+n),bak=JSON.stringify(S);
- const keys=['de','buch','wins','blacks','bw'],base={pts:1,de:0,buch:0,wins:0,blacks:0,bw:0,seed:0};
- keys.forEach((k,i)=>{const a={...base,seed:9,[k]:1},b={...base};keys.slice(i+1).forEach(x=>b[x]=5);ok('tie-break #'+(i+1)+' ('+k+') beats all later ones',cmp(a,b)<0)});
- ok('points beat tie-breaks',cmp({...base,pts:2,seed:9},{...base,de:9,buch:9})<0);
- S={name:'t',nid:5,warn:null,players:[1,2,3,4].map(id=>({id,name:'PQRS'[id-1]})),rounds:[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'0-1'},{w:2,b:4,res:'1-0'}]]};
- let r=rank(S).map(p=>p.id).join('');ok('ranking C,A,B,D (direct encounter A>B) = 3124 got '+r,r=='3124');
- const st=stats(S);ok('Buchholz A=3, wins B=1, blacks D=2, bw B=1',st[1].buch==3&&st[2].wins==1&&st[4].blacks==2&&st[2].bw==0+0||false);
- ok('bye counts as win and point',(()=>{const T={players:[{id:1}],rounds:[[{w:1,b:null,res:'bye'}]]},s=stats(T)[1];return s.pts==1&&s.wins==1&&s.buch==.5})());
- {const B=T=>stats({players:T[0].map(id=>({id})),rounds:T[1]});let b;
-  b=B([[1,2,3],[[{w:1,b:2,res:'1-0'},{w:3,b:null,res:'bye'}],[{w:1,b:3,res:'1-0'},{w:2,b:null,res:'bye'}]]]);
+function runTests0(){const out=[],ok=(n,c)=>out.push((c?'PASS ':'FAIL ')+n),bak=JSON.stringify(S),ids=L=>L.map(p=>p.id).join('');
+ const T=(n,R,o={})=>({name:'t',tid:'test',nid:n+1,warn:null,players:Array.from({length:n},(_,i)=>({id:i+1,name:'P'+(i+1)})),rounds:R,...o});
+ const thr=f=>{try{f();return false}catch(e){return true}};
+ // ---- standings ----
+ S=T(4,[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'0-1'},{w:2,b:4,res:'1-0'}]]);
+ let r=ids(rank(S));ok('ranking C,A,B,D (direct encounter A>B) = 3124 got '+r,r=='3124');
+ const st=stats(S);ok('Buchholz A=3, wins B=1, blacks D=2, bw B=0',st[1].buch==3&&st[2].wins==1&&st[4].blacks==2&&st[2].bw==0);
+ ok('pairing bye counts as win and point',(()=>{const s=stats(T(1,[[{w:1,b:null,res:'bye'}]]))[1];return s.pts==1&&s.wins==1&&s.buch==.5})());
+ ok('requested half-point bye: ½ point, not a win',(()=>{const s=stats(T(1,[[{w:1,b:null,res:'H'}]]))[1];return s.pts==.5&&s.wins==0})());
+ {const B=(n,R)=>stats(T(n,R));let b;
+  b=B(3,[[{w:1,b:2,res:'1-0'},{w:3,b:null,res:'bye'}],[{w:1,b:3,res:'1-0'},{w:2,b:null,res:'bye'}]]);
   ok('FIDE Buchholz: bye = virtual opponent with own score (2 and 3 get 3, 1 gets 2)',b[1].buch==2&&b[2].buch==3&&b[3].buch==3);
-  b=B([[1,2,3,4],[[{w:1,b:2,res:'+-'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'0.5'},{w:2,b:4,res:'1-0'}]]]);
+  b=B(4,[[{w:1,b:2,res:'+-'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'0.5'},{w:2,b:4,res:'1-0'}]]);
   ok('FIDE Buchholz: forfeit = own score capped at opponent score (forfeit loser 2 gets 1)',b[2].buch==1&&b[1].buch==2.5);
-  b=B([[1,2,3,4],[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'1-0'},{w:4,b:null,res:'bye'}],[{w:1,b:4,res:'1-0'},{w:3,b:null,res:'bye'}]]]);
+  b=B(4,[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'1-0'},{w:4,b:null,res:'bye'}],[{w:1,b:4,res:'1-0'},{w:3,b:null,res:'bye'}]]);
   ok('FIDE Buchholz: withdrawn opponent missed rounds count as draws (1 gets 4, 2 gets 3)',b[1].buch==4&&b[2].buch==3);
-  b=B([[1,2,3],[[{w:1,b:2,res:'1-0'}],[{w:3,b:1,res:'1-0'},{w:2,b:null,res:'bye'}]]]);
-  ok('FIDE Buchholz: late entrant missed round counts as loss for opponents, virtual opponent for self',b[1].buch==2&&b[3].buch==2);}
- setRes(0,0,'0-1');r=rank(S).map(p=>p.id).join('');ok('retro edit (R1 A-B -> 0-1) recalcs: B now above A, got '+r,r.indexOf('2')<r.indexOf('1'));
+  b=B(3,[[{w:1,b:2,res:'1-0'}],[{w:3,b:1,res:'1-0'},{w:2,b:null,res:'bye'}]]);
+  ok('FIDE Buchholz: late entrant missed round counts as loss for opponents, virtual opponent for self',b[1].buch==2&&b[3].buch==2);
+  b=B(4,[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}],[{w:1,b:3,res:'1-0'},{w:2,b:4,res:'1-0'}],[{w:1,b:4,res:'1-0'},{w:3,b:null,res:'bye'},{w:2,b:null,res:'Z'}]]);
+  ok('FIDE Buchholz: opponent\'s last-round 0-point bye counts as a draw (2 adjusted to 1.5, so 1 gets 3.5)',b[1].buch==3.5&&b[2].adj==1.5);
+  b=B(3,[[{w:1,b:2,res:'1-0'},{w:3,b:null,res:'bye'}],[{w:1,b:null,res:'H'},{w:2,b:3,res:'0-1'}],[{w:1,b:3,res:'0.5'},{w:2,b:null,res:'bye'}]]);
+  ok('Buchholz Cut-1 cuts the requested bye first (player 1: BH 5, BH-C1 3.5)',b[1].buch==5&&b[1].bhc1==3.5);}
+ setRes(0,0,'0-1');r=ids(rank(S));ok('retro edit (R1 A-B -> 0-1) recalcs: B now above A, got '+r,r.indexOf('2')<r.indexOf('1'));
  ok('retro edit sets warning for round 2',S.warn&&S.warn.r==1);
- S={name:'t',nid:6,warn:null,players:[1,2,3,4,5].map(id=>({id})),rounds:[]};
- S.rounds.push(pairNext(S,[]));S.rounds[0].forEach(g=>{if(g.b)g.res='1-0'});
- S.rounds.push(pairNext(S,S.rounds));const used=new Set();let rem=false;S.rounds.flat().forEach(g=>{if(g.b){const k=[g.w,g.b].sort().join();if(used.has(k))rem=true;used.add(k)}});
- ok('5 players: one bye per round, no rematch',S.rounds.every(r=>r.filter(g=>!g.b).length==1&&r.length==3)&&!rem);
- S={name:'t',nid:7,warn:null,players:[1,2,3,4,5,6].map(id=>({id})),rounds:[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'},{w:5,b:6,res:'1-0'}],[{w:1,b:3,res:'0.5'},{w:5,b:2,res:'0.5'},{w:4,b:6,res:'1-0'}]]};
- ok('direct encounter skipped when tied group (1,3,5) has not all played each other',rank(S).filter(p=>[1,3,5].includes(p.id)).every(p=>p.de==0));
- S.rounds.push([{w:1,b:5,res:'1-0'},{w:3,b:6,res:'1-0'},{w:2,b:4,res:'1-0'}]);S.rounds.push([{w:3,b:5,res:'1-0'},{w:1,b:6,res:'0.5'},{w:2,b:4,res:'1-0'}]);
- ok('direct encounter applies once the tied group has fully played',(()=>{const L=rank(S),g=L.filter(p=>p.pts==L.find(q=>q.id==1).pts);return g.length<2||g.every(a=>g.every(b=>a==b||a.opps.includes(b.id)))||g.every(p=>p.de==0)})());
- S={name:'t',nid:5,warn:null,players:[1,2,3,4].map(id=>({id})),rounds:[]};
- ok('R1: colours alternate by board (board 1 top seed White, board 2 top seed Black)',pairNext(S,[]).every((g,i)=>i%2?g.w>g.b:g.w<g.b));
- S.rounds=[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}]];
+ // Direct Encounter, C.07 Art. 6
+ S=T(4,[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}]]);
+ ok('DE 6.3: not all tied players met and nobody is sure to be top -> no DE order (1 and 3 split by Buchholz/lots only)',(()=>{const o=deOrder(rank(S).filter(p=>p.pts==1));return o.get(1)==o.get(3)})());
+ S=T(3,[[{w:1,b:2,res:'1-0'}],[{w:1,b:3,res:'1-0'}],[{w:2,b:3,res:'1-0'}]]);
+ ok('DE 6.2: full group 1 > 2 > 3 among themselves',(()=>{const o=deOrder(Object.values(stats(S)));return o.get(1)<o.get(2)&&o.get(2)<o.get(3)})());
+ S=T(3,[[{w:1,b:2,res:'1-0'}],[{w:1,b:3,res:'1-0'}]]);
+ ok('DE 6.3: player who beat both others is top even though 2 and 3 have not met',(()=>{const o=deOrder(Object.values(stats(S)));return o.get(1)==0&&o.get(2)==o.get(3)})());
+ S=T(2,[[{w:1,b:2,res:'+-'}]]);
+ ok('DE ignores forfeits',(()=>{const o=deOrder(Object.values(stats(S)));return o.get(1)==o.get(2)})());
+ S=T(4,[[{w:1,b:2,res:'0.5'},{w:3,b:4,res:'0.5'}]]);ok('remaining ties by drawing of lots is stable',ids(rank(S))==ids(rank(S)));
+ // ---- pairing ----
+ S=T(5,[]);S.totalRounds=5;
+ for(let i=0;i<4;i++){S.rounds.push(pairNext(S,S.rounds));S.rounds.at(-1).forEach(g=>{if(g.b)g.res='0.5'})}
+ {const used=new Set();let rem=false;S.rounds.flat().forEach(g=>{if(g.b){const k=[g.w,g.b].sort().join();if(used.has(k))rem=true;used.add(k)}});
+  const byes=S.rounds.map(r=>r.find(g=>!g.b).w);
+  ok('5 players, 4 rounds: one bye per round, never a rematch',S.rounds.every(r=>r.filter(g=>!g.b).length==1&&r.length==3)&&!rem);
+  ok('no player gets a second pairing bye (byes went to '+byes.join()+')',new Set(byes).size==4);}
+ S=T(2,[[{w:1,b:2,res:'1-0'}]]);ok('a rematch is never allowed: 2 players who met cannot be paired again',thr(()=>pairNext(S,S.rounds)));
+ S=T(2,[[{w:1,b:2,res:'+-'}]]);ok('players whose game was forfeited may meet again',!thr(()=>pairNext(S,S.rounds)));
+ S=T(3,[[{w:1,b:2,res:'+-'},{w:3,b:null,res:'bye'}]]);ok('a forfeit winner does not get the pairing bye',pairNext(S,S.rounds).find(g=>!g.b).w==2);
+ S=T(4,[]);ok('R1: colours alternate by board (board 1 top seed White, board 2 top seed Black)',pairNext(S,[]).every((g,i)=>i%2?g.w>g.b:g.w<g.b));
+ S=T(4,[],{initColour:'B'});ok('R1 with initial colour Black: top seed has Black',pairNext(S,[])[0].b==1);
+ S=T(8,[]);ok('R1: top half meets bottom half (1-5, 2-6, 3-7, 4-8)',pairNext(S,[]).map(g=>[g.w,g.b].sort().join('')).join()=='15,26,37,48');
+ S=T(4,[[{w:1,b:2,res:'1-0'},{w:3,b:4,res:'1-0'}]]);
  const p2=pairNext(S,S.rounds);ok('same colour last round: higher-ranked player changes colour',p2.some(g=>g.w==3&&g.b==1)&&p2.some(g=>g.w==2&&g.b==4));
- ok('unrated players sorted by last name after rated',[{name:'Zed Adams'},{name:'Bob Young',rating:'1500'},{name:'Al Brown'}].sort(seedCmp).map(p=>ln(p.name)).join()=='Young,Adams,Brown');
+ S=T(6,[[{w:1,b:4,res:'1-0'},{w:3,b:6,res:'1-0'},{w:5,b:2,res:'0-1'}],[{w:1,b:6,res:'1-0'},{w:3,b:5,res:'1-0'},{w:4,b:2,res:'0-1'}]]);
+ ok('absolute colour rule: 1 and 3 (both White twice) are not paired together, 1 gets Black',(()=>{const g=pairNext(S,S.rounds);return g.every(x=>[x.w,x.b].sort().join()!='1,3')&&g.some(x=>x.b==1)})());
+ S=T(4,[[{w:1,b:2,res:null},{w:3,b:4,res:'1-0'}]]);ok('missing result counts as a draw for pairing (1 and 2 on ½ point)',(()=>{const m=pState(S,S.rounds);return m[1].sc==.5&&m[2].sc==.5})());
+ S=T(5,[],{req:{0:{2:'H'}}});{const g=pairNext(S,[]);ok('requested bye: player 2 is not paired and gets a ½-point bye',g.some(x=>x.w==2&&x.res=='H')&&!g.some(x=>x.b==2||(x.w==2&&x.b)))}
+ S=T(6,[[{w:1,b:4,res:'0-1'},{w:5,b:2,res:'0-1'},{w:3,b:6,res:'1-0'}]]);ok('boards sorted: highest scores on board 1',(()=>{const s=pState(S,S.rounds),g=pairNext(S,S.rounds);return s[g[0].w].sc+s[g[0].b].sc>=s[g.at(-1).w].sc+s[g.at(-1).b].sc})());
+ ok('seeding: rating, then title, then last name',[{name:'Zed Adams'},{name:'Bob Young',rating:'1500'},{name:'Al Brown'},{name:'Cy Hill',rating:'1500',title:'FM'}].sort(seedCmp).map(p=>ln(p.name)).join()=='Hill,Young,Adams,Brown');
+ {const tt=Date.now();let bad=0;for(let n of[9,16,24]){S=T(n,[]);S.totalRounds=7;for(let i=0;i<7;i++){try{S.rounds.push(pairNext(S,S.rounds))}catch(e){break}S.rounds.at(-1).forEach((g,j)=>{if(g.b)g.res=['1-0','0.5','0-1'][(j+i+n)%3]})}
+   const used=new Set();S.rounds.flat().forEach(g=>{if(g.b){const k=[g.w,g.b].sort().join();if(used.has(k))bad++;used.add(k)}});if(S.rounds.length<7)bad++}
+  ok('simulated 9, 16 and 24 player events, 7 rounds: all paired, no rematches ('+(Date.now()-tt)+' ms)',!bad)}
  S=JSON.parse(bak);save();document.getElementById('t').textContent=out.join('\n')}
 render();
 </script>
